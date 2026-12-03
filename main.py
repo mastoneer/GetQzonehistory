@@ -500,6 +500,7 @@ def fetch_messages(args):
     seen_texts = set()
     seen_friends = set()
     empty_pages = 0
+    stale_pages = 0
 
     pbar = tqdm(total=args.max_pages, desc='Progress', unit='100条', dynamic_ncols=True)
     try:
@@ -516,6 +517,7 @@ def fetch_messages(args):
             html = process_old_html(response.text)
             soup = BeautifulSoup(html, 'html.parser')
             page_items = 0
+            new_items = 0
 
             for element in soup.find_all('li', class_='f-single'):
                 page_items += 1
@@ -547,14 +549,23 @@ def fetch_messages(args):
                 if content and content not in seen_texts:
                     seen_texts.add(content)
                     texts.append([put_time, content, image_url])
+                    new_items += 1
 
             pbar.update(1)
             if page_items == 0:
                 empty_pages += 1
+                stale_pages = 0
                 if empty_pages >= 3:
                     break
             else:
                 empty_pages = 0
+                if new_items == 0:
+                    stale_pages += 1
+                    if stale_pages >= 3:
+                        print('\n连续多页没有新内容，停止抓取（接口可能已返回重复数据）')
+                        break
+                else:
+                    stale_pages = 0
             time.sleep(max(0, args.delay))
     except KeyboardInterrupt:
         print('\n已中断，正在保存已抓取的数据...')
