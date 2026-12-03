@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import configparser
+import html as html_lib
 import json
 import os
 import re
@@ -32,6 +33,7 @@ IS_TERMUX = bool(os.environ.get('TERMUX_VERSION')) or 'com.termux' in os.environ
 RESAMPLE_BOX = getattr(getattr(Image, 'Resampling', Image), 'BOX')
 
 FEED_URL = 'https://user.qzone.qq.com/proxy/domain/ic2.qzone.qq.com/cgi-bin/feeds/feeds2_html_pav_all'
+OWN_URL = 'https://user.qzone.qq.com/proxy/domain/taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6'
 QR_URL = ('https://ssl.ptlogin2.qq.com/ptqrshow?appid=549000912&e=2&l=M&s=3&d=72&v=4'
           '&t=0.8692955245720428&daid=5&pt_3rd_aid=0')
 
@@ -576,6 +578,242 @@ def fetch_messages(args):
 
 
 # ---------------------------------------------------------------------------
+# 只导出本人说说（「我的说说」接口，包含私密说说）
+# ---------------------------------------------------------------------------
+
+def get_own_page(pos, num=20):
+    """请求一页「我的说说」；失败返回 None。"""
+    params = {
+        'uin': UIN,
+        'ftype': '0',
+        'sort': '0',
+        'pos': str(pos),
+        'num': str(num),
+        'replynum': '100',
+        'g_tk': G_TK,
+        'callback': '_preloadCallback',
+        'code_version': '1',
+        'format': 'jsonp',
+        'need_private_comment': '1',
+    }
+    try:
+        response = requests.get(OWN_URL, params=params, cookies=COOKIES, headers=HEADERS, timeout=(5, 20))
+    except requests.RequestException as exc:
+        print(f'\n{now()} 请求失败: {exc}')
+        return None
+    if response.status_code != 200 or 'waf.tencent.com' in response.text:
+        print(f'\n第 {pos // num + 1} 页被腾讯风控拦截（HTTP {response.status_code}），已保存当前数据')
+        print('请等待 10~30 分钟后重新运行（可用 --user 指定已保存账号）')
+        return None
+    match = re.search(r'_preloadCallback\((.*)\);?\s*$', response.text, re.S)
+    if not match:
+        print('\n「我的说说」接口返回格式异常，已保存当前数据')
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except json.JSONDecodeError as exc:
+        print(f'\n解析接口数据失败: {exc}')
+        return None
+    if data.get('code') not in (0, None):
+        print(f'\n接口返回错误: {data.get("message") or data.get("code")}')
+        return None
+    return data
+
+
+def clean_qzone_text(text):
+    if text is None:
+        return ''
+    text = html_lib.unescape(str(text))
+    return text.replace('\u200b', '').replace('\xa0', ' ').strip()
+
+
+def parse_own_item(item):
+    """把「我的说说」接口的单条数据转换成导出用的结构。"""
+    created = item.get('created_time')
+    if isinstance(created, (int, float)) and created > 0:
+        moment = time.localtime(int(created))
+        when = (f'{moment.tm_year}年{moment.tm_mon}月{moment.tm_mday}日 '
+                f'{moment.tm_hour:02d}:{moment.tm_min:02d}')
+    else:
+        when = str(item.get('createTime') or '')
+
+    content = clean_qzone_text(item.get('content'))
+
+    images = []
+    for pic in item.get('pic') or []:
+        url = pic.get('url1') or pic.get('url2') or pic.get('url3') or pic.get('smallurl')
+        if url and url not in images:
+            images.append(url)
+
+    videos = []
+    for video in item.get('video') or []:
+        url = video.get('url3') or video.get('url2') or video.get('url1')
+        if url and '/404_' not in url and url not in videos:
+            videos.append(url)
+        cover = video.get('pic_url')
+        if cover and cover not in images:
+            images.append(cover)
+
+    repost = ''
+    rt = item.get('rt_con')
+    if isinstance(rt, str) and rt.strip():
+        try:
+            rt = ast.literal_eval(rt)
+        except (ValueError, SyntaxError):
+            rt = None
+    if isinstance(rt, dict):
+        repost = clean_qzone_text(rt.get('content'))
+
+    if repost:
+        kind = '转发'
+    elif videos:
+        kind = '视频'
+    else:
+        kind = '说说'
+
+    return {
+        'tid': item.get('tid') or '',
+        'time': when,
+        'content': content,
+        'images': images,
+        'videos': videos,
+        'type': kind,
+        'source': str(item.get('source_name') or ''),
+        'secret': '是' if item.get('secret') else '否',
+        'repost': repost,
+    }
+
+
+def fetch_own_messages(args):
+    """分页抓取当前账号自己发布的全部说说。"""
+    items = []
+    seen_tids = set()
+    pos = 0
+    total = None
+    empty_pages = 0
+    stale_pages = 0
+    page = 0
+    pbar = None
+
+    try:
+        while page < args.max_pages:
+            data = get_own_page(pos, 20)
+            if data is None:
+                break
+
+            if total is None:
+                total = int(data.get('total') or 0)
+                pbar = tqdm(total=max(1, (total + 19) // 20), desc='我的说说',
+                            unit='页', dynamic_ncols=True)
+
+            messages = data.get('msglist') or []
+            new_items = 0
+            for item in messages:
+                tid = item.get('tid') or ''
+                if tid and tid in seen_tids:
+                    continue
+                parsed = parse_own_item(item)
+                if parsed['tid']:
+                    seen_tids.add(parsed['tid'])
+                items.append(parsed)
+                new_items += 1
+
+            page += 1
+            if pbar is not None:
+                pbar.update(1)
+
+            if not messages:
+                empty_pages += 1
+                if empty_pages >= 2:
+                    break
+            else:
+                empty_pages = 0
+                if new_items == 0:
+                    stale_pages += 1
+                    if stale_pages >= 3:
+                        print('\n连续多页没有新内容，停止抓取（接口可能已返回重复数据）')
+                        break
+                else:
+                    stale_pages = 0
+
+            pos += len(messages) if messages else 20
+            if total and pos >= total:
+                break
+            time.sleep(max(0, args.delay))
+    except KeyboardInterrupt:
+        print('\n已中断，正在保存已抓取的数据...')
+    finally:
+        if pbar is not None:
+            pbar.close()
+
+    return items
+
+
+def download_own_images(items, pic_dir):
+    downloaded = set()
+    count = 0
+    for index, item in enumerate(tqdm(items, desc='下载图片', unit='条', dynamic_ncols=True), 1):
+        for number, url in enumerate(item.get('images') or [], 1):
+            if not url or url in downloaded:
+                continue
+            downloaded.add(url)
+            try:
+                response = requests.get(url, timeout=(5, 20))
+            except requests.RequestException:
+                continue
+            if response.status_code != 200 or not response.content:
+                continue
+            extension = guess_extension(response.headers.get('content-type', ''), url)
+            base = safe_filename(item.get('content') or item.get('time'))[:30] or 'image'
+            filename = f'{index:04d}_{number}_{base}{extension}'
+            try:
+                with open(os.path.join(pic_dir, filename), 'wb') as f:
+                    f.write(response.content)
+                count += 1
+            except OSError as exc:
+                print(f'保存图片失败: {exc}')
+    print(f'图片保存完成: {count} 张')
+
+
+def save_own_data(items, args):
+    user_save_path = os.path.join(RESULT_DIR, UIN)
+    pic_save_path = os.path.join(user_save_path, 'pic_own')
+    os.makedirs(pic_save_path, exist_ok=True)
+
+    headers = ['时间', '内容', '图片链接', '视频链接', '类型', '来源', '私密', '转发原内容']
+    rows = [
+        [
+            item['time'],
+            item['content'],
+            '\n'.join(item['images']),
+            '\n'.join(item['videos']),
+            item['type'],
+            item['source'],
+            item['secret'],
+            item['repost'],
+        ]
+        for item in items
+    ]
+    write_xlsx(os.path.join(user_save_path, f'{UIN}_我的说说.xlsx'), headers, rows)
+    with open(os.path.join(user_save_path, f'{UIN}_我的说说.json'), 'w', encoding='utf-8') as f:
+        json.dump(items, f, ensure_ascii=False, indent=2)
+
+    download_own_images(items, pic_save_path)
+
+    print('')
+    print(f'导出成功，请查看 {user_save_path}')
+    print(f'共导出 {len(items)} 条本人说说')
+    if items:
+        print(f'最早的一条发布在 {items[-1]["time"]}')
+    print(f'私密说说 {sum(1 for item in items if item["secret"] == "是")} 条')
+    print(f'转发 {sum(1 for item in items if item["type"] == "转发")} 条')
+    print(f'视频 {sum(1 for item in items if item["type"] == "视频")} 条')
+    print(f'图片列表共有 {len(os.listdir(pic_save_path))} 张图片')
+
+    finish_output(user_save_path, args)
+
+
+# ---------------------------------------------------------------------------
 # 导出
 # ---------------------------------------------------------------------------
 
@@ -696,11 +934,7 @@ def save_data(texts, all_friends, args):
     print(f'其他列表共有 {len(other_message)} 条内容')
     print(f'图片列表共有 {len(os.listdir(pic_save_path))} 张图片')
 
-    if not args.no_open and not IS_TERMUX:
-        open_file(user_save_path)
-    if IS_WINDOWS and sys.stdin.isatty():
-        input('按回车键退出...')
-
+    finish_output(user_save_path, args)
 
 # ---------------------------------------------------------------------------
 # 平台适配
@@ -727,6 +961,13 @@ def open_file(path):
         pass
 
 
+def finish_output(folder, args):
+    if not args.no_open and not IS_TERMUX:
+        open_file(folder)
+    if IS_WINDOWS and sys.stdin.isatty():
+        input('按回车键退出...')
+
+
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
@@ -735,6 +976,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description='GetQzonehistory 跨平台版：导出 QQ 空间历史说说、转发、留言和好友列表')
     parser.add_argument('--user', help='使用已保存账号（QQ号或 resource/user 下的文件名），跳过选择提示')
+    parser.add_argument('--only-me', action='store_true',
+                        help='只导出你自己发布的说说（使用「我的说说」接口，包含私密说说）')
     parser.add_argument('--delay', type=float, default=1.2, help='分页请求间隔秒数（默认 1.2）')
     parser.add_argument('--max-pages', type=int, default=100, help='最多抓取页数（默认 100）')
     parser.add_argument('--no-open', action='store_true', help='导出后不自动打开结果目录')
@@ -749,11 +992,18 @@ def run(argv=None):
     init_dirs()
     try:
         acquire_cookies(args.user)
-        texts, all_friends = fetch_messages(args)
-        if texts:
-            save_data(texts, all_friends, args)
+        if args.only_me:
+            items = fetch_own_messages(args)
+            if items:
+                save_own_data(items, args)
+            else:
+                print('没有抓取到任何本人说说（可能触发风控、登录已失效，或账号没有说说）。')
         else:
-            print('没有抓取到任何内容（可能触发风控、账号没有可见说说，或登录已失效）。')
+            texts, all_friends = fetch_messages(args)
+            if texts:
+                save_data(texts, all_friends, args)
+            else:
+                print('没有抓取到任何内容（可能触发风控、账号没有可见说说，或登录已失效）。')
     except KeyboardInterrupt:
         print('\n已取消')
         return 130

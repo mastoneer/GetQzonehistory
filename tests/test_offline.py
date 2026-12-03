@@ -68,6 +68,27 @@ class OfflineTests(unittest.TestCase):
             main.print_qr_ascii(path, out=output)
             self.assertTrue(output.getvalue().strip())
 
+    def test_parse_own_item(self):
+        item = {
+            'tid': 'abc123',
+            'created_time': 1713085996,
+            'content': ' hello\u200b ',
+            'source_name': 'iPhone',
+            'secret': 1,
+            'pic': [{'url1': 'https://x/1.jpg'}, {'url1': 'https://x/2.jpg'}],
+            'video': [{'url3': 'https://x/v.mp4', 'pic_url': 'https://x/cover.jpg'}],
+            'rt_con': "{'content': '原内容', 'conlist': []}",
+        }
+        parsed = main.parse_own_item(item)
+        self.assertEqual(parsed['content'], 'hello')
+        self.assertEqual(parsed['images'],
+                         ['https://x/1.jpg', 'https://x/2.jpg', 'https://x/cover.jpg'])
+        self.assertEqual(parsed['videos'], ['https://x/v.mp4'])
+        self.assertEqual(parsed['type'], '转发')
+        self.assertEqual(parsed['secret'], '是')
+        self.assertEqual(parsed['repost'], '原内容')
+        self.assertIn('2024', parsed['time'])
+
     def test_parse_args_defaults(self):
         args = main.parse_args([])
         self.assertEqual(args.delay, 1.2)
