@@ -1,0 +1,11 @@
+.idea
+/myenv/
+/build/
+/dist/
+/resource/
+/.venv/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+beautifulsoup4>=4.12
+tqdm>=4.66
+requests>=2.31
+Pillow>=10.0
+openpyxl>=3.1
