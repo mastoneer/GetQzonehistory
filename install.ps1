@@ -7,7 +7,7 @@ if (Get-Command py -ErrorAction SilentlyContinue) {
 } elseif (Get-Command python -ErrorAction SilentlyContinue) {
     python -m venv .venv
 } else {
-    throw '未找到 Python，请先安装 Python 3.9+，并勾选 "Add Python to PATH"。'
+    throw '未找到 Python，请先安装 Python 3.11+，并勾选 "Add Python to PATH"。'
 }
 
 .\.venv\Scripts\python.exe -m pip install --upgrade pip

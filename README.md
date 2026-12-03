@@ -28,7 +28,7 @@
 | Linux | `./install.sh` | `./run.sh` |
 | Termux | `./install.sh` | `./run.sh` |
 
-需要 Python 3.9 或更高版本。
+需要 Python 3.11 或更高版本。
 
 ### Windows
 
