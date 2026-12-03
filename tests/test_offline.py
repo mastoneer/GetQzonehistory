@@ -71,7 +71,7 @@ class OfflineTests(unittest.TestCase):
     def test_parse_own_item(self):
         item = {
             'tid': 'abc123',
-            'created_time': 1713085996,
+            'created_time': 1700000000,
             'content': ' hello\u200b ',
             'source_name': 'iPhone',
             'secret': 1,
@@ -87,7 +87,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(parsed['type'], '转发')
         self.assertEqual(parsed['secret'], '是')
         self.assertEqual(parsed['repost'], '原内容')
-        self.assertIn('2024', parsed['time'])
+        self.assertIn('2023', parsed['time'])
 
     def test_parse_args_defaults(self):
         args = main.parse_args([])
